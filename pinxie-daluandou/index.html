@@ -247,7 +247,7 @@ function useHelp(S,i,type,now,rnd){
   const H=S.help[i]=S.help[i]||{reveal:[],excl:[],n:0},w=S.cur.word;
   if(type==='hint'){
     if(H.reveal.length>=2)return false;
-    const c=[];for(let k=1;k<w.length;k++)if(!H.reveal.some(r=>r.pos===k))c.push(k);
+    const c=[];for(let k=1;k<w.length-1;k++)if(!H.reveal.some(r=>r.pos===k))c.push(k);
     if(!c.length)return false;const pos=c[Math.floor(rnd()*c.length)];H.reveal.push({pos,ch:w[pos]});
   }else if(type==='excl'){
     if(H.excl.length)return false;
@@ -337,7 +337,8 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const EMOJI=['🦊','🐼','🐸','🐙','🦄','🐯','🐧','🦉','🐳'],COLORS=['#ff8787','#74c0fc','#8ce99a','#ffd43b','#da77f2','#ffa94d','#66d9e8','#b197fc','#a9e34b'];
 const CODECH='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const VER='1.5';const OL={};const RC={joined:false,n:0};
+const VER='1.6';const OL={};const RC={joined:false,n:0};
+const TOK=(()=>{let t='';try{t=sessionStorage.getItem('ss_tok')||''}catch(e){}if(!t){t=Math.random().toString(36).slice(2)+Date.now().toString(36);try{sessionStorage.setItem('ss_tok',t)}catch(e){}}return t})();
 // 锁定缩放：禁止双指捏合 / iOS 手势缩放 / Ctrl+滚轮
 if(typeof document!=='undefined'&&document.addEventListener){
   ['gesturestart','gesturechange','gestureend'].forEach(n=>document.addEventListener(n,e=>e.preventDefault()));
@@ -362,6 +363,7 @@ function olReset(){
   if(document.body&&document.body.classList)document.body.classList.remove('tv');
 }
 function home(){
+  if(OL.isHost&&OL.S&&OL.S.players.length>1&&typeof confirm==='function'&&!confirm('你是房主，离开后这个房间就解散了。确定离开？'))return;
   RC.joined=false;ssSet(null);rcBanner(false);olReset();
   app(`<div class="big">🔤😈⌨️</div><h1>拼写大乱斗</h1><p class="sub c">Spelling Sabotage · 比谁英文拼得准，还能暗中使坏</p>
   <div class="card sub">每回合：看中文释义和英文解释 → 暗中选择要捣乱的人 → 同时拼写 → 揭晓。<br>被捣乱的人会遇到冰冻 / 迷雾 / 乱序键盘 / 时间减半，但不知道是谁干的。</div>
@@ -405,7 +407,7 @@ function olHostMsg(conn,m){
   if(m.t==='join'){
     if(m.ver!==VER){conn.send({t:'reject',msg:'页面版本不一致，请把页面强制刷新（或关掉重开）后再加入'});return}
     let name=String(m.name||'').trim().slice(0,8)||'玩家';
-    const re=S.players.find(p=>p.i!==0&&p.name===name&&(!p.connected||S.phase!=='lobby'));
+    const tk=String(m.tok||'');const re=S.players.find(p=>p.i!==0&&tk&&p.tok===tk)||S.players.find(p=>p.i!==0&&p.name===name&&!p.connected&&S.phase!=='lobby');
     if(re){
       const old=re.conn;re.conn=conn;re.connected=true;conn._pi=re.i;
       if(old&&old!==conn){try{old.close()}catch(e){}}
@@ -413,8 +415,8 @@ function olHostMsg(conn,m){
     }
     if(S.phase!=='lobby'){conn.send({t:'reject',msg:'游戏已经开始了，进不去啦（掉线重连请用原来的名字）'});return}
     if(activeP(S).length>=RULES.maxPlayers){conn.send({t:'reject',msg:'房间已满（最多 8 位玩家）'});return}
-    const base=name;let n=2;while(S.players.some(q=>q.name===name))name=base+n++;
-    const p={i:S.players.length,name,conn,connected:true,score:0,tokens:RULES.start};S.players.push(p);conn._pi=p.i;
+    const base=name;let n=2;while(S.players.some(q=>q.name===name))name=base.slice(0,7)+n++;
+    const p={i:S.players.length,name,conn,connected:true,score:0,tokens:RULES.start,tok:tk};S.players.push(p);conn._pi=p.i;
     olBroadcast();return;
   }
   if(conn._pi==null)return;
@@ -436,7 +438,7 @@ function olAct(i,m){
   const S=OL.S;if(!S)return;
   const ctl=ctlIdx(S)===i;
   switch(m.t){
-    case'cfg':if(i===0&&S.phase==='lobby'){
+    case'cfg':if((i===0||ctl)&&S.phase==='lobby'){
       if([6,8,10].includes(m.rounds))S.cfg.rounds=m.rounds;
       if([25,35,45].includes(m.spellSec))S.cfg.spellSec=m.spellSec;
       if([15,20,30].includes(m.planSec))S.cfg.planSec=m.planSec;
@@ -447,7 +449,7 @@ function olAct(i,m){
     case'ans':if(submitAns(S,i,m.text,!!m.final,Date.now())){if(m.final){olBroadcast();olCheckSpell()}}break;
     case'help':if(useHelp(S,i,m.type,Date.now()))olBroadcast();break;
     case'next':if(ctl&&S.phase==='result')olNext();break;
-    case'again':if(ctl&&S.phase==='final'){S.phase='lobby';olBroadcast()}break;
+    case'again':if(ctl&&S.phase==='final'){S.players=S.players.filter(p=>p.i===0||p.connected);S.players.forEach((p,k)=>{p.i=k;if(p.conn)p.conn._pi=k});S.phase='lobby';olBroadcast()}break;
   }
 }
 function olClear(S){clearTimeout(S.th);clearTimeout(S.hh);clearInterval(S.ck)}
@@ -512,11 +514,11 @@ function olJoin(code,name,retry){
   to=setTimeout(()=>lost('连接超时：请确认房间码正确、房主页面还开着，或换同一个 Wi-Fi 再试'),15000);
   peer.on('open',()=>{
     const conn=peer.connect('sspell-'+code,{reliable:true});OL.conn=conn;
-    conn.on('open',()=>{conn.send({t:'join',name,ver:VER})});
+    conn.on('open',()=>{conn.send({t:'join',name,tok:TOK,ver:VER})});
     conn.on('data',m=>{
       OL.last=Date.now();
       if(m.t==='view'){
-        clearTimeout(to);RC.joined=true;RC.n=0;rcBanner(false);ssSet({code,name});olWake();
+        clearTimeout(to);RC.joined=true;RC.n=0;rcBanner(false);name=m.view.players[m.view.me].name;ssSet({code,name});olWake();
         if(!OL.hb){OL.last=Date.now();OL.hb=setInterval(()=>{if(Date.now()-OL.last>15000){try{conn.close()}catch(e){}lost('和房主的连接断开了')}else{try{conn.send({t:'ping'})}catch(e){}}},5000)}
         OL.me=m.view.me;olRender(m.view);
       }else if(m.t==='reject'){done=true;clearTimeout(to);RC.joined=false;ssSet(null);olFatal(m.msg)}
@@ -558,10 +560,10 @@ function scoreList(v,sorted){
 function qrInto(){try{const link=location.origin+location.pathname+'?room='+OL.view.code;const el=$('qr');if(el&&typeof QRCode!=='undefined'){el.innerHTML='';new QRCode(el,{text:link,width:OL.view&&document.body.classList.contains('tv')?260:170,height:OL.view&&document.body.classList.contains('tv')?260:170})}}catch(e){}}
 function olLobby(v){
   const n=v.players.filter(p=>!p.spec).length,host=v.me===0;
-  const sel=(id,vals,cur,fmt)=>`<select id="${id}" onchange="olCfg()" ${host?'':'disabled'} style="padding:8px;border-radius:10px;background:var(--bg);color:var(--tx);border:2px solid var(--card2);font-size:16px">${vals.map(x=>`<option value="${x}" ${x===cur?'selected':''}>${fmt(x)}</option>`).join('')}</select>`;
+  const sel=(id,vals,cur,fmt)=>`<select id="${id}" onchange="olCfg()" ${v.ctl?'':'disabled'} style="padding:8px;border-radius:10px;background:var(--bg);color:var(--tx);border:2px solid var(--card2);font-size:16px">${vals.map(x=>`<option value="${x}" ${x===cur?'selected':''}>${fmt(x)}</option>`).join('')}</select>`;
   app(`<h1>拼写大乱斗</h1><div class="card c"><div class="sub">房间码</div><div style="font-size:54px;font-weight:900;letter-spacing:8px;color:var(--ac)">${esc(v.code)}</div><div id="qr" style="display:flex;justify-content:center;margin:8px 0;background:#fff;padding:8px;border-radius:12px;width:fit-content;margin-left:auto;margin-right:auto"></div><div class="sub">用手机扫码，或打开同一网址输入房间码</div></div>
   <div class="card"><h2>玩家 ${n}/${RULES.maxPlayers}</h2>${v.players.map((p,i)=>p.spec?`<div class="pl">📺 ${esc(p.name)}（大屏）</div>`:`<div class="pl ${i===v.me?'me':''}">${pTag(v,i)}${i===0?'<span class="tag">房主</span>':''}${p.connected?'':'<span class="tag no">掉线</span>'}</div>`).join('')}</div>
-  <div class="card"><h2>设置${host?'':'（房主可改）'}</h2><div class="row" style="margin:6px 0">回合数<span class="sp"></span>${sel('c_r',[6,8,10],v.cfg.rounds,x=>x+' 回合')}</div>
+  <div class="card"><h2>设置${v.ctl?'':'（房主可改）'}</h2><div class="row" style="margin:6px 0">回合数<span class="sp"></span>${sel('c_r',[6,8,10],v.cfg.rounds,x=>x+' 回合')}</div>
   <div class="row" style="margin:6px 0">拼写时间<span class="sp"></span>${sel('c_s',[25,35,45],v.cfg.spellSec,x=>x+' 秒')}</div>
   <div class="row" style="margin:6px 0">谈判/出手时间<span class="sp"></span>${sel('c_p',[15,20,30],v.cfg.planSec,x=>x+' 秒')}</div>
   <div class="row" style="margin:6px 0">揭晓后自动下一回合<span class="sp"></span>${sel('c_a',[0,10,15,25],v.cfg.resultSec,x=>x?x+' 秒':'手动')}</div></div>
@@ -604,7 +606,7 @@ function olSpell(v){
   else if(S.myText&&!OL.draft)OL.draft=S.myText;
   OL.hv=S.help.hv;OL.sentShown=S.submitted;OL.deadline=Date.now()+S.remainMs;OL.frozenUntil=Date.now()+S.freezeLeftMs;
   const L=layoutFor(v),HP=S.help,tk=v.players[v.me].tokens;
-  const dis={hint:tk<1||HP.reveal.length>=2||HP.reveal.length>=S.len-1,excl:tk<1||HP.excl.length>0,clean:tk<1||!HP.canClean};
+  const dis={hint:tk<1||HP.reveal.length>=2||HP.reveal.length>=S.len-2,excl:tk<1||HP.excl.length>0,clean:tk<1||!HP.canClean};
   const helpbar=S.submitted?'':`<div class="card"><div class="row"><b>🆘 求助</b><span class="sub">用令牌换帮助</span><span class="sp"></span><span class="tag">🎟️${tk}</span></div><div class="tg" style="margin-top:8px">${Object.keys(HELP).map(k=>`<button class="tgb" ${dis[k]?'disabled':''} onclick="olSend({t:'help',type:'${k}'})" title="${HELP[k].desc}">${HELP[k].emoji} ${HELP[k].name}</button>`).join('')}</div>${tk<1?'<div class="sub" style="margin-top:6px">令牌用完了</div>':''}${HP.reveal.length?`<div style="margin-top:6px">💡 ${HP.reveal.map(r=>`第 <b style="color:var(--ac)">${r.pos+1}</b> 位是 <b style="color:var(--ac)">${esc(r.ch.toUpperCase())}</b>`).join('；')}</div>`:''}${HP.excl.length?`<div style="margin-top:4px">🔎 不含：<b style="color:var(--bad)">${HP.excl.map(c=>esc(c.toUpperCase())).join(' ')}</b></div>`:''}${HP.cleaned?'<div style="margin-top:4px">🧼 已清除异常状态</div>':''}</div>`;
   const eff=S.fx.length?`<div class="warn">😈 有人对你出手了：${S.fx.map(k=>EFF[k].emoji+EFF[k].name).join('、')}（不知道是谁）</div>`:'';
   const kb=S.submitted?`<div class="card c"><div class="big pop">✅</div><h2>已提交</h2><div class="sub">等其他人…</div></div>`:
