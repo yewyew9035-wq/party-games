@@ -198,20 +198,21 @@ const SENSE_SEC=20,RECALL_SEC=20,MAXP=8;
 function newState(name,tv){
   return {phase:'lobby',cfg:{rounds:8,mem:8,spectator:!!tv,resSec:15},round:0,
     players:[{i:0,name,conn:null,connected:true,spec:!!tv,score:10,sc:0,rc:0,best:0,pass:2}],
-    card:[],rest:[],theme:'',sense:null,recall:null,ans:{sense:{},recall:{}},res:null,deck:[],deadline:0,th:null};
+    card:[],rest:[],theme:'',tdeck:[],sense:null,recall:null,ans:{sense:{},recall:{}},res:null,deck:[],deadline:0,th:null};
 }
 function controller(){const S=OL.S;const k=S.players.findIndex(p=>!p.spec&&p.connected);return k<0?0:k}
 function phaseTimer(ms,fn){const S=OL.S;clearTimeout(S.th);S.deadline=ms?Date.now()+ms:0;if(ms)S.th=setTimeout(()=>{if(OL.S===S)fn()},ms)}
 function startGame(){
   const S=OL.S;
   S.players.forEach(p=>{p.score=10;p.sc=0;p.rc=0;p.best=0;p.pass=2});
-  S.round=0;S.deck=[];nextRound();
+  S.round=0;nextRound();
 }
 function nextRound(){
   const S=OL.S;
   if(S.round>=S.cfg.rounds)return finalPhase();
   S.round++;
-  const ks=Object.keys(THEMES);S.theme=ks[rnd(ks.length)];
+  if(!S.tdeck.length){S.tdeck=shuf(Object.keys(THEMES));if(S.tdeck[S.tdeck.length-1]===S.theme)S.tdeck.reverse()}
+  S.theme=S.tdeck.pop();
   const all=shuf(THEMES[S.theme]);S.card=all.slice(0,6);S.rest=all.slice(6);
   S.sense=null;S.recall=null;S.res=null;S.ans={sense:{},recall:{}};
   S.phase='show';phaseTimer(S.cfg.mem*1000,startSense);olBroadcast();
@@ -260,7 +261,7 @@ function reveal(){
   olBroadcast();
 }
 function finalPhase(){const S=OL.S;S.phase='final';phaseTimer(0);olBroadcast()}
-function toLobby(){const S=OL.S;S.phase='lobby';S.round=0;phaseTimer(0);olBroadcast()}
+function toLobby(){const S=OL.S;S.players=S.players.filter(p=>p.i===0||p.connected);S.players.forEach((p,k)=>{p.i=k;if(p.conn)p.conn._pi=k});S.phase='lobby';S.round=0;phaseTimer(0);olBroadcast()}
 function allLocked(){
   const S=OL.S,key=S.phase,ps=S.players.filter(p=>!p.spec&&p.connected);
   return ps.length>0&&ps.every(p=>S.ans[key][p.i]);
@@ -279,6 +280,7 @@ function olAct(i,m){
   if(m.t==='cfg'&&i===ctl&&S.phase==='lobby'){
     if([5,8,10].includes(m.rounds))S.cfg.rounds=m.rounds;
     if([6,8,12].includes(m.mem))S.cfg.mem=m.mem;
+    if([10,15,25].includes(m.resSec))S.cfg.resSec=m.resSec;
   }else if(m.t==='start'&&i===ctl&&S.phase==='lobby'){
     if(S.players.filter(q=>!q.spec).length<2)return;
     return startGame();
@@ -332,7 +334,8 @@ function olReset(){
   Object.keys(OL).forEach(k=>delete OL[k]);
 }
 const RC={joined:false,n:0};
-const TOK=(ssGet()||{}).tok||Math.random().toString(36).slice(2)+Date.now().toString(36);
+const TOK=(()=>{let t='';try{t=sessionStorage.getItem('nldd_tok')||''}catch(e){}if(!t){t=Math.random().toString(36).slice(2)+Date.now().toString(36);try{sessionStorage.setItem('nldd_tok',t)}catch(e){}}return t})();
+const VER='2';
 async function olWake(){try{if(navigator.wakeLock&&!OL.wl){OL.wl=await navigator.wakeLock.request('screen');OL.wl.addEventListener('release',()=>{OL.wl=null})}}catch(e){}}
 function rcBanner(on){
   let e=$('rcb');
@@ -347,6 +350,7 @@ function olFatal(msg){
   app(`<div class="card" style="text-align:center;margin-top:40px"><div class="big">😵</div><h2>${esc(msg)}</h2><button class="btn" onclick="home()">回到首页</button></div>`);
 }
 function home(){
+  if(OL.isHost&&OL.S&&OL.S.players.length>1&&typeof confirm==='function'&&!confirm('你是房主，离开后这个房间就解散了。确定离开？'))return;
   RC.joined=false;ssSet(null);rcBanner(false);olReset();
   app(`<div class="big">🧠🎲</div><h1 style="text-align:center">脑力对赌</h1>
   <p class="sub" style="text-align:center">考常识，也考记性。每个人用自己的手机，敢不敢押注？</p>
@@ -391,8 +395,9 @@ function hostMsg(conn,m){
   const S=OL.S;if(!S)return;
   if(m.t==='ping'){try{conn.send({t:'pong'})}catch(e){}return}
   if(m.t==='join'){
+    if(m.ver!==VER){conn.send({t:'reject',msg:'页面版本不一致，请刷新页面后再加入'});return}
     let name=String(m.name||'').trim().slice(0,8)||'玩家';
-    const re=S.players.find(p=>p.i!==0&&p.name===name&&((m.tok&&p.tok===String(m.tok))||(!p.connected&&S.phase!=='lobby')));
+    const tk=String(m.tok||'');const re=S.players.find(p=>p.i!==0&&tk&&p.tok===tk)||S.players.find(p=>p.i!==0&&p.name===name&&!p.connected&&S.phase!=='lobby');
     if(re){ // 掉线重连：同名接管座位
       const old=re.conn;re.conn=conn;re.connected=true;conn._pi=re.i;
       if(old&&old!==conn){try{old.close()}catch(e){}}
@@ -400,8 +405,8 @@ function hostMsg(conn,m){
     }
     if(S.phase!=='lobby'){conn.send({t:'reject',msg:'游戏已经开始了，进不去啦（掉线重连请用原来的名字）'});return}
     if(S.players.filter(q=>!q.spec).length>=MAXP){conn.send({t:'reject',msg:'房间已满（最多 '+MAXP+' 位玩家）'});return}
-    const base=name;let n=2;while(S.players.some(q=>q.name===name))name=base+n++;
-    const p={i:S.players.length,name,conn,connected:true,score:10,sc:0,rc:0,best:0,pass:2,tok:String(m.tok||'')};
+    const base=name;let n=2;while(S.players.some(q=>q.name===name))name=base.slice(0,7)+n++;
+    const p={i:S.players.length,name,conn,connected:true,score:10,sc:0,rc:0,best:0,pass:2,tok:tk};
     S.players.push(p);conn._pi=p.i;olBroadcast();return;
   }
   if(conn._pi==null)return;
@@ -446,11 +451,11 @@ function olJoin(code,name,retry){
   to=setTimeout(()=>lost('连接超时：请确认房间码正确、房主页面还开着，或换同一个 Wi-Fi 再试'),15000);
   peer.on('open',()=>{
     const conn=peer.connect('nldd-'+code,{reliable:true});OL.conn=conn;
-    conn.on('open',()=>{conn.send({t:'join',name,tok:TOK})});
+    conn.on('open',()=>{conn.send({t:'join',name,tok:TOK,ver:VER})});
     conn.on('data',m=>{
       OL.last=Date.now();
       if(m.t==='view'){
-        clearTimeout(to);RC.joined=true;RC.n=0;rcBanner(false);ssSet({code,name,tok:TOK});olWake();
+        clearTimeout(to);RC.joined=true;RC.n=0;rcBanner(false);name=m.view.players[m.view.me].name;ssSet({code,name});olWake();
         if(!OL.hb){OL.last=Date.now();OL.hb=setInterval(()=>{
           if(Date.now()-OL.last>15000){try{conn.close()}catch(e){}lost('和房主的连接断开了')}
           else{try{conn.send({t:'ping'})}catch(e){}}
@@ -485,6 +490,13 @@ function tickCd(){
   const r=Math.max(0,(OL.dl||0)-Date.now()),c=$('cd'),b=$('bar');
   if(c)c.textContent=Math.ceil(r/1000)+'s';
   if(b)b.style.width=(OL.tot?Math.min(100,r/OL.tot*100):0)+'%';
+  if(r<=800)autoLock();
+}
+// 快超时时，已选但没点锁定的答案自动提交
+function autoLock(){
+  const v=OL.view,d=OL.draft;if(!v||!d||d.c==null||d.sent||v.mine)return;
+  if((v.phase!=='sense'&&v.phase!=='recall')||v.players[v.me].spec)return;
+  d.sent=true;sendAns(d.c,d.b);
 }
 const timerBar=()=>`<div class="cdn" id="cd"></div><div class="bar"><i id="bar"></i></div>`;
 function drawQR(v){
@@ -496,12 +508,12 @@ function plist(v,showLock){
 }
 function vLobby(v,tv){
   const ps=v.players.filter(p=>!p.spec),isCtl=v.me===v.ctl;
-  const opt=(lab,cur,vals,key)=>`<div class="row" style="margin:6px 0"><span>${lab}</span>${vals.map(x=>`<span class="chip ${cur===x?'on':''}" onclick="olSend({t:'cfg',${key}:${x}})" style="cursor:pointer">${x}${key==='mem'?' 秒':' 轮'}</span>`).join('')}</div>`;
+  const opt=(lab,cur,vals,key)=>`<div class="row" style="margin:6px 0"><span>${lab}</span>${vals.map(x=>`<span class="chip ${cur===x?'on':''}" onclick="olSend({t:'cfg',${key}:${x}})" style="cursor:pointer">${x}${key==='rounds'?' 轮':' 秒'}</span>`).join('')}</div>`;
   return `<h2>房间 ${tv?'':'（把房间码告诉朋友）'}</h2>
   <div class="card"><div class="code">${esc(v.code)}</div><div style="display:flex;justify-content:center;margin:12px 0"><div id="qr"></div></div>
   <p class="sub" style="text-align:center">手机扫码，或打开本页面选「加入房间」输入房间码</p></div>
   <div class="card"><h2>玩家 ${ps.length}/${MAXP}</h2>${plist(v,false)}</div>
-  ${isCtl?`<div class="card"><h2>设置</h2>${opt('回合数',v.cfg.rounds,[5,8,10],'rounds')}${opt('记忆时间',v.cfg.mem,[6,8,12],'mem')}</div>
+  ${isCtl?`<div class="card"><h2>设置</h2>${opt('回合数',v.cfg.rounds,[5,8,10],'rounds')}${opt('记忆时间',v.cfg.mem,[6,8,12],'mem')}${v.cfg.spectator?opt('揭晓停留',v.cfg.resSec,[10,15,25],'resSec'):''}</div>
   <button class="btn" onclick="olSend({t:'start'})" ${ps.length<2?'disabled':''}>${ps.length<2?'至少需要 2 位玩家':'开始游戏'}</button>`
   :`<p class="sub" style="text-align:center">${tv?'等待玩家加入…':'等待房主开始…'}</p>`}`;
 }
@@ -526,7 +538,7 @@ function vQ(v,tv){
      <div class="bets">${[1,2,3].map(n=>`<button class="btn ${selB===n?'':'ghost'}" onclick="bet(${n})">${n} 分</button>`).join('')}</div>
      <button class="btn" onclick="lockIn()" ${d.c==null?'disabled':''}>锁定答案</button><div class="gap"></div>
      <button class="btn ghost" onclick="sendAns(null,0)" ${v.pass>0?'':'disabled'}>没把握，弃权（不输不赢）· 剩 ${v.pass||0} 次</button>
-     <p class="sub" style="text-align:center;font-size:13px">每局只有 2 次弃权机会；超时没答会扣 1 分</p>`}`;
+     <p class="sub" style="text-align:center;font-size:13px">每局只有 2 次弃权机会；时间到会自动提交已选答案，没选扣 1 分</p>`}`;
 }
 function pick(k){OL.draft.c=k;olRender(OL.view)}
 function bet(n){OL.draft.b=n;olRender(OL.view)}
@@ -564,7 +576,7 @@ function vFinal(v,tv){
 // ================= 启动 =================
 if(typeof document!=='undefined'&&!window.__TEST__){
   const ss=ssGet(),qs=new URLSearchParams(location.search);
-  if(ss&&ss.code&&ss.name){RC.joined=true;app('<div class="card" style="text-align:center;margin-top:40px"><h2>正在重新连接…</h2></div>');olJoin(ss.code,ss.name,false)}
+  if(ss&&ss.code&&ss.name&&(!qs.get('room')||qs.get('room').toUpperCase()===ss.code)){RC.joined=true;app('<div class="card" style="text-align:center;margin-top:40px"><h2>正在重新连接…</h2></div>');olJoin(ss.code,ss.name,false)}
   else if(qs.get('room'))joinScreen();
   else home();
 }
